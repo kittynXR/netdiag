@@ -1,0 +1,30 @@
+apiVersion: 1
+
+datasources:
+  - name: VictoriaMetrics
+    type: prometheus
+    access: proxy
+    url: http://victoria-metrics:8428
+    isDefault: true
+    jsonData:
+      timeInterval: "15s"
+      queryTimeout: "300s"
+      httpMethod: POST
+    editable: true
+
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      maxLines: 1000
+      derivedFields:
+        - datasourceUid: VictoriaMetrics
+          matcherRegex: "trace_id=(\\w+)"
+          name: TraceID
+          url: "$${__value.raw}"
+        - datasourceUid: VictoriaMetrics
+          matcherRegex: "target=\"([^\"]+)\""
+          name: Target
+          url: "/d/netdiag-network?var-target=$${__value.raw}"
+    editable: true

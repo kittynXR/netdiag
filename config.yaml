@@ -1,0 +1,393 @@
+# NetDiag Configuration v1.1
+version: "1.1"
+
+deployment:
+  name: "home-network"
+  timezone: "America/New_York"
+
+# Multi-site configuration
+sites:
+  - id: "home"
+    role: "edge"
+    location: "Main Residence"
+    agents:
+      - id: "home-probe-1"
+        interface: "auto"  # auto-detect primary interface
+        capabilities: ["icmp", "tcp", "udp", "pcap", "twamp-reflector", "http2", "http3"]
+
+  # Optional cloud vantage points
+  - id: "vps-us-east"
+    role: "cloud"
+    location: "AWS us-east-1"
+    agents:
+      - id: "vps-probe-1"
+        interface: "eth0"
+        capabilities: ["icmp", "tcp", "udp", "http2", "http3", "twamp-sender"]
+
+# Time synchronization settings
+timesync:
+  ntp:
+    enabled: true
+    servers: ["pool.ntp.org", "time.cloudflare.com"]
+    required_accuracy_ms: 10
+  ptp:
+    enabled: false
+    interface: "eth0"
+    domain: 0
+
+# Last-mile device access
+devices:
+  last_mile:
+    type: "docsis"  # docsis|gpon|dsl|unknown
+    name: "Cable Modem"
+    access:
+      method: "http"  # http|snmp
+      url: "http://192.168.1.1/"  # Common default gateway, adjust for your network
+      auth:
+        username: "admin"
+        secret_ref: "MODEM_PASS"  # Docker secret
+    poll_interval: "30s"
+    metrics_path: "/stats"
+    event_log_path: "/eventlog"
+
+# Auto-discovery settings
+discovery:
+  local_network:
+    enabled: true
+    interfaces: ["auto"]
+    scan_private_ranges: true
+
+  isp_gateway:
+    auto_detect: true
+    fallback_ips: ["192.168.1.1", "10.0.0.1", "192.168.0.1"]
+
+  dns_servers:
+    auto_detect: true
+    include_public: true
+    custom: []
+
+# Monitoring targets
+targets:
+  # Streaming-specific targets
+  streaming:
+    twitch:
+      enabled: true
+      auto_discover_best: true
+      protocols: ["rtmp", "hls", "quic"]
+      ingest_servers:
+        - "ingest.twitch.tv"
+        - "video-edge-*.twitch.tv"
+      api_endpoints:
+        - "api.twitch.tv"
+        - "gql.twitch.tv"
+      test_stream_key: "${TWITCH_TEST_KEY}"  # Optional
+
+    youtube:
+      enabled: false
+      rtmp_servers:
+        - "a.rtmp.youtube.com"
+      hls_endpoints: []
+
+  # Reference targets for comparison
+  reference:
+    dns:
+      - name: "Cloudflare"
+        ips: ["1.1.1.1", "1.0.0.1"]
+        protocols: ["udp", "tcp", "doh"]
+      - name: "Google"
+        ips: ["8.8.8.8", "8.8.4.4"]
+        protocols: ["udp", "tcp"]
+      - name: "Quad9"
+        ips: ["9.9.9.9"]
+        protocols: ["udp", "tcp", "doh"]
+
+    cdn:
+      - name: "Cloudflare"
+        endpoints: ["cloudflare.com", "1.1.1.1"]
+      - name: "Fastly"
+        endpoints: ["fastly.com"]
+      - name: "Akamai"
+        endpoints: ["akamai.com"]
+
+    speed_test:
+      - name: "Cloudflare Speed"
+        endpoint: "speed.cloudflare.com"
+        protocols: ["http2", "http3"]
+      - name: "Fast.com"
+        endpoint: "fast.com"
+        protocols: ["http2"]
+
+    # ISP-specific echo/test servers if known
+    isp_control:
+      - name: "ISP Echo Server"
+        ip: "auto-detect"  # Will auto-detect first hop
+        description: "First-hop test server"
+
+# Test schedules with cron support
+schedules:
+  # High-frequency network tests
+  icmp_ping:
+    interval: "2s"
+    timeout: "1s"
+    packet_sizes: [64, 256, 1024, 1460]
+    dscp: ["CS0", "EF"]  # Test both default and expedited forwarding
+    targets: ["all"]
+
+  # Path analysis
+  paris_trace:
+    interval: "30s"
+    cycles: 20
+    packet_size: 1460
+    protocols: ["icmp", "tcp:443", "udp:33434"]
+    flow_id_algo: "five_tuple"  # Ensure consistent path selection
+    targets: ["streaming", "reference"]
+
+  # TTL-scoped segmentation
+  ttl_probe:
+    interval: "10s"
+    ttl_values: [1, 2, 3, 4, 8, 16, 32, 64]
+    packet_size: 64
+    targets: ["streaming"]
+
+  # DNS performance
+  dns_test:
+    interval: "10s"
+    timeout: "2s"
+    queries: ["A", "AAAA"]
+    test_domains:
+      - "twitch.tv"
+      - "example.com"
+      - "nxdomain.invalid"  # Test NXDOMAIN handling
+    parallel_queries: true
+
+  # HTTP timing
+  http_timing:
+    interval: "15s"
+    methods: ["GET", "HEAD"]
+    h2_enabled: true
+    h3_enabled: true
+    follow_redirects: true
+    max_redirects: 3
+    targets: ["streaming.api", "reference.cdn"]
+
+  # TCP quality
+  tcp_quality:
+    interval: "continuous"
+    connections: 5
+    test_duration: "30s"
+    metrics: ["rtt", "retrans", "ooo", "window_scale"]
+    targets: ["streaming.ingest"]
+
+  # Bandwidth tests (rate-limited)
+  bandwidth:
+    interval: "5m"
+    peak_hours: "18:00-23:00"
+    peak_interval: "1m"
+    duration: "10s"
+    direction: "both"  # upload|download|both
+    max_rate: "1000M"  # Cap to avoid saturating link
+
+  # TWAMP tests (when available)
+  twamp:
+    enabled: true
+    interval: "10s"
+    packet_count: 100
+    packet_size: 64
+    mode: "unauthenticated"
+    targets: ["sites.cloud"]  # Only between synchronized sites
+
+  # Continuous packet capture
+  packet_capture:
+    enabled: true
+    ring_seconds: 900  # 15 minute ring buffer
+    snaplen: 96
+    capture_filter: "not port 22"  # Exclude SSH
+    trigger_on_alerts: true
+    anomaly_detection: true
+    anonymize: true
+    max_disk_usage: "10GB"
+
+# Data retention policies
+retention:
+  raw_metrics: "14d"
+  rollup_1m: "90d"
+  rollup_1h: "1y"
+  rollup_1d: "2y"
+  packet_captures: "48h"
+  logs: "30d"
+  reports: "unlimited"
+
+  # Cardinality limits
+  max_series_per_metric: 10000
+  max_label_values:
+    target: 1000
+    hop: 100
+    asn: 5000
+
+# Alert definitions
+alerts:
+  # SLO-based alerts with burn rates
+  slo:
+    latency_p95:
+      target_ms: 25
+      windows: ["5m", "1h"]
+      burn_rates: [14.4, 6]  # Fast and slow burn
+      severity: ["page", "ticket"]
+
+    packet_loss:
+      target_percent: 0.25
+      windows: ["5m", "1h"]
+      burn_rates: [14.4, 6]
+      severity: ["page", "ticket"]
+
+    jitter_p95:
+      target_ms: 10
+      windows: ["5m", "1h"]
+      burn_rates: [14.4, 6]
+      severity: ["ticket", "warning"]
+
+    dns_success:
+      target_percent: 99.9
+      windows: ["5m", "1h"]
+      burn_rates: [14.4, 6]
+      severity: ["page", "ticket"]
+
+  # Immediate alerts
+  immediate:
+    route_change:
+      enabled: true
+      quiet_hours: false
+      severity: "warning"
+
+    modem_critical:
+      enabled: true
+      events: ["T3_timeout", "T4_timeout", "partial_service"]
+      severity: "page"
+
+    bandwidth_drop:
+      threshold_percent: 80  # vs baseline
+      duration: "5m"
+      severity: "warning"
+
+    tcp_quality_degraded:
+      retrans_rate: 0.5  # percent
+      duration: "2m"
+      severity: "warning"
+
+# Analysis patterns
+analysis:
+  # Peak hour detection
+  peak_detection:
+    enabled: true
+    window: "1h"
+    days_history: 30
+    min_degradation: 20  # percent
+
+  # Anomaly detection
+  anomaly_detection:
+    enabled: true
+    sensitivity: "medium"  # low|medium|high
+    algorithms:
+      - "isolation_forest"
+      - "mad_outlier"  # Median Absolute Deviation
+    training_days: 7
+
+  # Pattern matching
+  pattern_matching:
+    enabled: true
+    patterns:
+      - id: "evening_degradation"
+        window: "6h"
+        time_range: "18:00-00:00"
+      - id: "weekend_congestion"
+        days: ["saturday", "sunday"]
+      - id: "route_flapping"
+        min_changes: 3
+        window: "1h"
+      - id: "upload_saturation"
+        threshold: 0.9  # 90% of capacity
+
+# Reporting configuration
+reporting:
+  pdf:
+    template: "isp"  # isp|internal|executive
+    include_technical_details: true
+    include_pcaps: true
+    include_modem_logs: true
+    anonymize_ips: false
+
+  bundle:
+    path: "/data/case_bundles"
+    retention_days: 90
+    max_size: "500MB"
+    compression: "zip"
+
+  scheduled:
+    daily:
+      enabled: true
+      time: "08:00"
+      recipients: ["alerts@example.com"]
+    weekly:
+      enabled: true
+      day: "monday"
+      time: "09:00"
+
+# Security settings
+security:
+  # mTLS between components
+  mtls:
+    enabled: true
+    ca_cert: "/certs/ca.crt"
+    verify_mode: "mutual"
+
+  # OIDC for Grafana
+  oidc:
+    enabled: false
+    provider: "keycloak"
+    client_id: "netdiag"
+    issuer: "https://auth.example.com"
+
+  # Secrets management
+  secrets:
+    - name: "MODEM_PASS"
+      source: "docker_secret"
+    - name: "TWITCH_TEST_KEY"
+      source: "env"
+      optional: true
+
+# Performance tuning
+performance:
+  # CPU affinity
+  cpu_pinning:
+    packet_capture: [2, 3]
+    probes: [0, 1]
+
+  # Network optimization
+  network:
+    ring_buffer_mb: 256
+    disable_offload: ["gro", "gso", "tso"]  # For measurement accuracy
+
+  # Resource limits
+  limits:
+    max_concurrent_tests: 100
+    max_bandwidth_test_rate: "1000M"
+    max_pcap_disk_usage: "10G"
+
+# Telemetry export
+telemetry:
+  # Optional S3 export
+  export:
+    - type: "s3"
+      enabled: false
+      bucket: "netdiag-exports"
+      path_prefix: "site=${SITE_ID}/date=${DATE}"
+      interval: "1h"
+      format: "parquet"
+
+  # Optional remote write
+  remote_write:
+    - url: "https://metrics.example.com/api/v1/write"
+      enabled: false
+      basic_auth:
+        username: "netdiag"
+        password_ref: "REMOTE_WRITE_PASS"

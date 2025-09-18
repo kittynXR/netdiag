@@ -1,0 +1,295 @@
+# NetDiag SLO Alert Rules
+# Multi-window burn rate alerts for latency, packet loss, and other SLIs
+
+groups:
+  - name: slo.latency
+    interval: 30s
+    rules:
+      # Record rules for p95 latency
+      - record: slo:netdiag_http_latency_p95_5m
+        expr: |
+          quantile_over_time(0.95, netdiag_http_total_time_ms[5m])
+
+      - record: slo:netdiag_http_latency_p95_1h
+        expr: |
+          quantile_over_time(0.95, netdiag_http_total_time_ms[1h])
+
+      - record: slo:netdiag_icmp_latency_p95_5m
+        expr: |
+          histogram_quantile(0.95,
+            sum by (target, target_type, le) (
+              rate(netdiag_icmp_rtt_ms_bucket[5m])
+            )
+          )
+
+      - record: slo:netdiag_icmp_latency_p95_1h
+        expr: |
+          histogram_quantile(0.95,
+            sum by (target, target_type, le) (
+              rate(netdiag_icmp_rtt_ms_bucket[1h])
+            )
+          )
+
+      # Fast burn alert (14.4x burn rate over 5 minutes)
+      - alert: SLOLatencyFastBurn
+        expr: |
+          (
+            slo:netdiag_icmp_latency_p95_5m > 25
+            and
+            (slo:netdiag_icmp_latency_p95_5m / 25) > 14.4
+          )
+        for: 5m
+        labels:
+          severity: page
+          slo: latency_p95
+          burn_rate: fast
+        annotations:
+          summary: "Latency SLO fast burn detected"
+          description: "Latency p95 is {{ $value }}ms (target: 25ms) for target {{ $labels.target }}"
+          burn_rate: "14.4x over 5 minutes"
+          dashboard: "http://localhost:3000/d/netdiag-network"
+
+      # Slow burn alert (6x burn rate over 1 hour)
+      - alert: SLOLatencySlowBurn
+        expr: |
+          (
+            slo:netdiag_icmp_latency_p95_1h > 25
+            and
+            (slo:netdiag_icmp_latency_p95_1h / 25) > 6
+          )
+        for: 1h
+        labels:
+          severity: ticket
+          slo: latency_p95
+          burn_rate: slow
+        annotations:
+          summary: "Latency SLO slow burn detected"
+          description: "Latency p95 is {{ $value }}ms (target: 25ms) for target {{ $labels.target }}"
+          burn_rate: "6x over 1 hour"
+          dashboard: "http://localhost:3000/d/netdiag-network"
+
+  - name: slo.packet_loss
+    interval: 30s
+    rules:
+      # Record rules for packet loss
+      - record: slo:netdiag_packet_loss_percent_5m
+        expr: |
+          avg by (target, target_type) (netdiag_icmp_loss_percent)
+
+      - record: slo:netdiag_packet_loss_percent_1h
+        expr: |
+          avg by (target, target_type) (
+            avg_over_time(netdiag_icmp_loss_percent[1h])
+          )
+
+      # Fast burn alert
+      - alert: SLOPacketLossFastBurn
+        expr: |
+          (
+            slo:netdiag_packet_loss_percent_5m > 0.25
+            and
+            (slo:netdiag_packet_loss_percent_5m / 0.25) > 14.4
+          )
+        for: 5m
+        labels:
+          severity: page
+          slo: packet_loss
+          burn_rate: fast
+        annotations:
+          summary: "Packet loss SLO fast burn detected"
+          description: "Packet loss is {{ $value }}% (target: 0.25%) for target {{ $labels.target }}"
+          burn_rate: "14.4x over 5 minutes"
+          dashboard: "http://localhost:3000/d/netdiag-network"
+
+      # Slow burn alert
+      - alert: SLOPacketLossSlowBurn
+        expr: |
+          (
+            slo:netdiag_packet_loss_percent_1h > 0.25
+            and
+            (slo:netdiag_packet_loss_percent_1h / 0.25) > 6
+          )
+        for: 1h
+        labels:
+          severity: ticket
+          slo: packet_loss
+          burn_rate: slow
+        annotations:
+          summary: "Packet loss SLO slow burn detected"
+          description: "Packet loss is {{ $value }}% (target: 0.25%) for target {{ $labels.target }}"
+          burn_rate: "6x over 1 hour"
+
+  - name: slo.jitter
+    interval: 30s
+    rules:
+      # Record rules for jitter
+      - record: slo:netdiag_jitter_p95_5m
+        expr: |
+          quantile by (target, target_type) (0.95, netdiag_icmp_jitter_ms)
+
+      - record: slo:netdiag_jitter_p95_1h
+        expr: |
+          quantile by (target, target_type) (0.95,
+            avg_over_time(netdiag_icmp_jitter_ms[1h])
+          )
+
+      # Jitter alerts (less critical than latency/loss)
+      - alert: SLOJitterFastBurn
+        expr: |
+          (
+            slo:netdiag_jitter_p95_5m > 10
+            and
+            (slo:netdiag_jitter_p95_5m / 10) > 14.4
+          )
+        for: 5m
+        labels:
+          severity: ticket
+          slo: jitter_p95
+          burn_rate: fast
+        annotations:
+          summary: "Jitter SLO fast burn detected"
+          description: "Jitter p95 is {{ $value }}ms (target: 10ms) for target {{ $labels.target }}"
+
+  - name: slo.dns
+    interval: 30s
+    rules:
+      # DNS success rate
+      - record: slo:netdiag_dns_success_rate_5m
+        expr: |
+          (
+            sum by (server) (rate(netdiag_dns_query_success_total[5m]))
+            /
+            (sum by (server) (rate(netdiag_dns_query_success_total[5m])) +
+             sum by (server) (rate(netdiag_dns_query_failure_total[5m])))
+          ) * 100
+
+      - record: slo:netdiag_dns_success_rate_1h
+        expr: |
+          (
+            sum by (server) (rate(netdiag_dns_query_success_total[1h]))
+            /
+            (sum by (server) (rate(netdiag_dns_query_success_total[1h])) +
+             sum by (server) (rate(netdiag_dns_query_failure_total[1h])))
+          ) * 100
+
+      # DNS success alerts
+      - alert: SLODNSSuccessFastBurn
+        expr: |
+          (
+            slo:netdiag_dns_success_rate_5m < 99.9
+            and
+            ((99.9 - slo:netdiag_dns_success_rate_5m) / (100 - 99.9)) > 14.4
+          )
+        for: 5m
+        labels:
+          severity: page
+          slo: dns_success
+          burn_rate: fast
+        annotations:
+          summary: "DNS success rate SLO fast burn detected"
+          description: "DNS success rate is {{ $value }}% (target: 99.9%) for server {{ $labels.server }}"
+
+  # Immediate alerts (no burn rate calculation)
+  - name: immediate.alerts
+    interval: 10s
+    rules:
+      # Route change detection
+      - alert: RouteChange
+        expr: |
+          increase(netdiag_mtr_route_changed_total[1m]) > 0
+        labels:
+          severity: warning
+          alert_type: immediate
+        annotations:
+          summary: "Network route change detected"
+          description: "Route to {{ $labels.target }} has changed (protocol: {{ $labels.protocol }})"
+          action: "Check for network topology changes or routing issues"
+
+      # Modem critical events (placeholder - would come from modem-collector)
+      - alert: ModemCritical
+        expr: |
+          netdiag_modem_t3_timeouts > 0
+          or
+          netdiag_modem_t4_timeouts > 0
+          or
+          netdiag_modem_partial_service == 1
+        labels:
+          severity: page
+          alert_type: immediate
+        annotations:
+          summary: "Critical modem event detected"
+          description: "Modem is experiencing critical issues"
+          action: "Check modem status page and contact ISP if needed"
+
+      # Bandwidth drop
+      - alert: BandwidthDrop
+        expr: |
+          (
+            (
+              avg_over_time(netdiag_bandwidth_download_mbps[5m])
+              /
+              avg_over_time(netdiag_bandwidth_download_mbps[24h] offset 1d)
+            ) < 0.8
+          )
+        for: 5m
+        labels:
+          severity: warning
+          alert_type: immediate
+        annotations:
+          summary: "Significant bandwidth drop detected"
+          description: "Bandwidth dropped to {{ $value | humanize }}% of baseline"
+
+      # TCP quality degradation
+      - alert: TCPQualityDegraded
+        expr: |
+          (
+            sum by (target) (rate(netdiag_tcp_retransmits[2m]))
+            /
+            sum by (target) (rate(netdiag_tcp_packets_sent[2m]))
+          ) > 0.005
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TCP quality degraded"
+          description: "TCP retransmission rate is {{ $value | humanizePercentage }} for {{ $labels.target }}"
+
+  # Pattern detection
+  - name: pattern.detection
+    interval: 5m
+    rules:
+      # Evening degradation pattern
+      - alert: EveningDegradationPattern
+        expr: |
+          (
+            hour() >= 18 and hour() <= 23
+            and
+            (
+              avg(slo:netdiag_icmp_latency_p95_5m)
+              /
+              avg(slo:netdiag_icmp_latency_p95_5m offset 12h)
+            ) > 1.2
+          )
+        for: 30m
+        labels:
+          severity: warning
+          pattern: evening_degradation
+        annotations:
+          summary: "Evening network degradation pattern detected"
+          description: "Network performance is {{ $value | humanize }}x worse than 12 hours ago"
+
+      # Weekend congestion pattern
+      - alert: WeekendCongestionPattern
+        expr: |
+          (
+            (day_of_week() == 0 or day_of_week() == 6)
+            and
+            avg(netdiag_icmp_loss_percent) > 0.5
+          )
+        for: 1h
+        labels:
+          severity: warning
+          pattern: weekend_congestion
+        annotations:
+          summary: "Weekend congestion pattern detected"
+          description: "Elevated packet loss during weekend: {{ $value }}%"

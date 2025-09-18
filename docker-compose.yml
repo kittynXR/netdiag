@@ -1,0 +1,322 @@
+version: '3.8'
+
+volumes:
+  metrics_data:
+  grafana_data:
+  loki_data:
+  pcap_data:
+  reports_data:
+
+networks:
+  netdiag:
+    driver: bridge
+
+secrets:
+  modem_pass:
+    file: ./secrets/modem_pass.txt
+  ca_cert:
+    file: ./certs/ca.crt
+  ca_key:
+    file: ./certs/ca.key
+
+services:
+  # Core time-series database
+  victoria-metrics:
+    image: victoriametrics/victoria-metrics:v1.103.0
+    container_name: netdiag-victoria-metrics
+    volumes:
+      - metrics_data:/victoria-metrics-data
+    command:
+      - '-retentionPeriod=1y'
+      - '-search.maxQueryDuration=600s'
+      - '-storageDataPath=/victoria-metrics-data'
+      - '-httpListenAddr=:8428'
+    ports:
+      - "8428:8428"
+    networks:
+      - netdiag
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8428/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    mem_limit: 2g
+    cpus: 2
+
+  # Metrics scraper
+  vmagent:
+    image: victoriametrics/vmagent:v1.103.0
+    container_name: netdiag-vmagent
+    command:
+      - '-promscrape.config=/etc/vmagent/scrape.yml'
+      - '-remoteWrite.url=http://victoria-metrics:8428/api/v1/write'
+      - '-remoteWrite.maxDiskUsagePerURL=1GB'
+    volumes:
+      - ./tools/vmagent/scrape.yml:/etc/vmagent/scrape.yml:ro
+    networks:
+      - netdiag
+    depends_on:
+      victoria-metrics:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8429/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+    mem_limit: 512m
+
+  # Alert manager
+  vmalert:
+    image: victoriametrics/vmalert:v1.103.0
+    container_name: netdiag-vmalert
+    command:
+      - '-datasource.url=http://victoria-metrics:8428'
+      - '-notifier.url=http://alertmanager:9093'
+      - '-rule=/etc/vmalert/rules/*.yaml'
+      - '-evaluationInterval=30s'
+    volumes:
+      - ./config/alerts:/etc/vmalert/rules:ro
+    networks:
+      - netdiag
+    depends_on:
+      victoria-metrics:
+        condition: service_healthy
+    restart: unless-stopped
+    mem_limit: 256m
+
+  # Alert routing
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: netdiag-alertmanager
+    volumes:
+      - ./tools/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "9093:9093"
+    networks:
+      - netdiag
+    restart: unless-stopped
+    mem_limit: 256m
+
+  # Log aggregation
+  loki:
+    image: grafana/loki:3.0.0
+    container_name: netdiag-loki
+    command: -config.file=/etc/loki/config.yml
+    volumes:
+      - ./tools/loki/config.yml:/etc/loki/config.yml:ro
+      - loki_data:/loki
+    ports:
+      - "3100:3100"
+    networks:
+      - netdiag
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3100/ready"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+    mem_limit: 1g
+
+  # Visualization
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: netdiag-grafana
+    volumes:
+      - ./config/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./config/datasources:/etc/grafana/provisioning/datasources:ro
+      - grafana_data:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin  # Change in production
+      - GF_INSTALL_PLUGINS=grafana-clock-panel,grafana-piechart-panel
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+    ports:
+      - "3000:3000"
+    networks:
+      - netdiag
+    depends_on:
+      - victoria-metrics
+      - loki
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+    mem_limit: 512m
+
+  # Network probe (ICMP, traceroute, etc)
+  netprobe:
+    image: ghcr.io/netdiag/netprobe:latest
+    container_name: netdiag-netprobe
+    build:
+      context: ./services/netprobe
+      dockerfile: Dockerfile
+    cap_add:
+      - NET_RAW
+    network_mode: host
+    volumes:
+      - ./config.yaml:/etc/netdiag/config.yaml:ro
+    environment:
+      - RUST_LOG=info
+      - METRICS_ADDR=0.0.0.0:9001
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/bin/grpc_health_probe", "-addr=:9000"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+    mem_limit: 256m
+    cpus: 1
+
+  # Streaming probe (RTMP, HLS, HTTP)
+  streamprobe:
+    image: ghcr.io/netdiag/streamprobe:latest
+    container_name: netdiag-streamprobe
+    build:
+      context: ./services/streamprobe
+      dockerfile: Dockerfile
+    network_mode: host
+    volumes:
+      - ./config.yaml:/etc/netdiag/config.yaml:ro
+    environment:
+      - RUST_LOG=info
+      - METRICS_ADDR=0.0.0.0:9002
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/bin/grpc_health_probe", "-addr=:9010"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+    mem_limit: 512m
+    cpus: 1
+
+  # Performance tester (iperf3, bufferbloat)
+  perftest:
+    image: ghcr.io/netdiag/perftest:latest
+    container_name: netdiag-perftest
+    build:
+      context: ./services/perftest
+      dockerfile: Dockerfile
+    network_mode: host
+    volumes:
+      - ./config.yaml:/etc/netdiag/config.yaml:ro
+    environment:
+      - RUST_LOG=info
+      - METRICS_ADDR=0.0.0.0:9003
+    profiles: ["heavy"]  # Only run when explicitly requested
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/bin/grpc_health_probe", "-addr=:9020"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+    mem_limit: 1g
+    cpus: 2
+
+  # Packet analyzer (eBPF capture)
+  packetanalyzer:
+    image: ghcr.io/netdiag/packetanalyzer:latest
+    container_name: netdiag-packetanalyzer
+    build:
+      context: ./services/packetanalyzer
+      dockerfile: Dockerfile
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_ADMIN  # Required for eBPF
+    network_mode: host
+    privileged: true  # Required for eBPF
+    volumes:
+      - ./config.yaml:/etc/netdiag/config.yaml:ro
+      - pcap_data:/data/pcap
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+      - /sys/kernel/debug:/sys/kernel/debug:ro
+    environment:
+      - RUST_LOG=info
+      - METRICS_ADDR=0.0.0.0:9004
+    ulimits:
+      memlock: -1
+      nofile:
+        soft: 1048576
+        hard: 1048576
+    sysctls:
+      - net.core.rmem_max=268435456
+      - net.core.wmem_max=268435456
+      - net.core.netdev_max_backlog=5000
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/bin/grpc_health_probe", "-addr=:9030"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+    mem_limit: 2g
+    cpuset_cpus: "2,3"  # Pin to specific CPUs
+
+  # Modem telemetry collector
+  modem-collector:
+    image: ghcr.io/netdiag/modem-collector:latest
+    container_name: netdiag-modem-collector
+    build:
+      context: ./services/modem-collector
+      dockerfile: Dockerfile
+    networks:
+      - netdiag
+    volumes:
+      - ./config.yaml:/etc/netdiag/config.yaml:ro
+    environment:
+      - LOG_LEVEL=info
+      - METRICS_ADDR=0.0.0.0:9005
+    secrets:
+      - modem_pass
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9005/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+    mem_limit: 256m
+
+  # Report generator
+  reporter:
+    image: ghcr.io/netdiag/reporter:latest
+    container_name: netdiag-reporter
+    build:
+      context: ./services/reporter
+      dockerfile: Dockerfile
+    networks:
+      - netdiag
+    volumes:
+      - ./config.yaml:/etc/netdiag/config.yaml:ro
+      - reports_data:/data/reports
+      - pcap_data:/data/pcap:ro
+    environment:
+      - LOG_LEVEL=info
+    depends_on:
+      - victoria-metrics
+      - loki
+    profiles: ["tools"]  # Run on demand
+    mem_limit: 1g
+
+  # CLI tool container
+  netdiag-cli:
+    image: ghcr.io/netdiag/cli:latest
+    container_name: netdiag-cli
+    build:
+      context: ./
+      dockerfile: Dockerfile.cli
+    networks:
+      - netdiag
+    volumes:
+      - ./config.yaml:/etc/netdiag/config.yaml:ro
+      - reports_data:/data/reports
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - .:/app:ro  # Mount current directory for docker-compose access
+    environment:
+      - NETDIAG_CONFIG=/etc/netdiag/config.yaml
+    working_dir: /app
+    profiles: ["cli"]
+    stdin_open: true
+    tty: true

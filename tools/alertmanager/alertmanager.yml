@@ -1,0 +1,133 @@
+global:
+  # ResolveTimeout is the time after which an alert is declared resolved
+  # if it has not been updated.
+  resolve_timeout: 5m
+
+  # Slack/webhook settings (optional)
+  # slack_api_url: 'YOUR_SLACK_WEBHOOK_URL'
+
+# Files from which custom notification template definitions are read.
+templates:
+  - '/etc/alertmanager/templates/*.tmpl'
+
+# The root node of the routing tree.
+route:
+  # The labels by which incoming alerts are grouped together
+  group_by: ['alertname', 'cluster', 'service']
+
+  # When a new group of alerts is created by an incoming alert, wait at
+  # least 'group_wait' to send the initial notification.
+  group_wait: 10s
+
+  # When the first notification was sent, wait 'group_interval' to send a batch
+  # of new alerts that started firing for that group.
+  group_interval: 1m
+
+  # If an alert has successfully been sent, wait 'repeat_interval' to
+  # resend them.
+  repeat_interval: 30m
+
+  # Default receiver
+  receiver: 'default'
+
+  # Child routes
+  routes:
+    # SLO fast burn alerts - page immediately
+    - match:
+        severity: page
+      receiver: page
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 5m
+
+    # SLO slow burn alerts - create ticket
+    - match:
+        severity: ticket
+      receiver: ticket
+      group_wait: 5m
+      group_interval: 15m
+      repeat_interval: 1h
+
+    # Warning alerts
+    - match:
+        severity: warning
+      receiver: warning
+      group_wait: 10s
+      group_interval: 5m
+      repeat_interval: 30m
+
+    # Route changes - immediate notification
+    - match:
+        alertname: RouteChange
+      receiver: network-team
+      group_wait: 0s
+      repeat_interval: 12h
+
+    # Modem critical events
+    - match:
+        alertname: ModemCritical
+      receiver: page
+      group_wait: 0s
+      repeat_interval: 15m
+
+# Inhibition rules allow to mute a set of alerts given that another alert is firing.
+inhibit_rules:
+  # Inhibit warning alerts if critical alerts are firing
+  - source_match:
+      severity: 'page'
+    target_match:
+      severity: 'warning'
+    equal: ['alertname', 'instance']
+
+  # Inhibit all alerts if maintenance mode is active
+  - source_match:
+      alertname: 'MaintenanceMode'
+    target_match_re:
+      alertname: '.*'
+    equal: ['instance']
+
+# Receivers
+receivers:
+  # Default receiver (logs only)
+  - name: 'default'
+    # webhook_configs:
+    #   - url: 'http://logger:8080/webhook'
+
+  # Page receiver for critical alerts
+  - name: 'page'
+    # pagerduty_configs:
+    #   - service_key: 'YOUR_PAGERDUTY_SERVICE_KEY'
+    # slack_configs:
+    #   - channel: '#alerts-critical'
+    #     title: 'Critical Network Alert'
+    #     send_resolved: true
+
+  # Ticket receiver for SLO violations
+  - name: 'ticket'
+    # webhook_configs:
+    #   - url: 'http://ticket-system:8080/create'
+    # email_configs:
+    #   - to: 'network-team@example.com'
+    #     headers:
+    #       Subject: 'NetDiag SLO Violation'
+
+  # Warning receiver
+  - name: 'warning'
+    # slack_configs:
+    #   - channel: '#alerts-warning'
+    #     send_resolved: true
+
+  # Network team for route changes
+  - name: 'network-team'
+    # email_configs:
+    #   - to: 'network-team@example.com'
+    #     headers:
+    #       Subject: 'Network Route Change Detected'
+    #     text: |
+    #       Route change detected:
+    #       {{ range .Alerts }}
+    #       - Target: {{ .Labels.target }}
+    #       - Previous: {{ .Labels.previous_route }}
+    #       - Current: {{ .Labels.current_route }}
+    #       - Time: {{ .StartsAt }}
+    #       {{ end }}

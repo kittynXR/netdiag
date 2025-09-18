@@ -1,0 +1,168 @@
+#!/bin/bash
+
+# NetDiag CLI wrapper script
+# This script provides a convenient way to run netdiag commands via Docker
+
+set -e
+
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
+
+# Function to check if Docker is running
+check_docker() {
+    if ! docker info >/dev/null 2>&1; then
+        echo -e "${RED}Error: Docker is not running${NC}" >&2
+        exit 1
+    fi
+}
+
+# Function to check if NetDiag stack is running
+check_stack() {
+    # Check if any netdiag containers are running
+    if ! docker ps --filter "label=com.docker.compose.project=netdiag" --format "table {{.Names}}" | grep -q "netdiag"; then
+        echo -e "${YELLOW}Warning: NetDiag stack doesn't appear to be running${NC}" >&2
+        echo -e "${YELLOW}Run './setup.sh' to start the stack${NC}" >&2
+    fi
+}
+
+# Function to run CLI command
+run_cli() {
+    local cmd="$*"
+
+    # Check if CLI container exists
+    if ! docker ps -a --format "{{.Names}}" | grep -q "^netdiag-cli$"; then
+        echo -e "${BLUE}Starting NetDiag CLI container...${NC}"
+
+        # Start CLI container with docker-compose
+        if command -v docker-compose >/dev/null 2>&1; then
+            docker-compose --profile cli up -d netdiag-cli
+        else
+            docker compose --profile cli up -d netdiag-cli
+        fi
+
+        # Wait for container to be ready
+        sleep 2
+    fi
+
+    # Execute command in CLI container
+    if docker ps --format "{{.Names}}" | grep -q "^netdiag-cli$"; then
+        docker exec -it netdiag-cli netdiag $cmd
+    else
+        # Fallback: run CLI directly
+        echo -e "${BLUE}Running NetDiag CLI directly...${NC}"
+        if command -v docker-compose >/dev/null 2>&1; then
+            docker-compose run --rm netdiag-cli $cmd
+        else
+            docker compose run --rm netdiag-cli $cmd
+        fi
+    fi
+}
+
+# Main script logic
+main() {
+    # Check prerequisites
+    check_docker
+
+    # If no arguments provided, show help
+    if [ $# -eq 0 ]; then
+        run_cli "--help"
+        exit 0
+    fi
+
+    # Special handling for certain commands
+    case "$1" in
+        "start")
+            echo -e "${BLUE}Starting NetDiag stack...${NC}"
+            ./setup.sh
+            ;;
+        "stop")
+            echo -e "${BLUE}Stopping NetDiag stack...${NC}"
+            if command -v docker-compose >/dev/null 2>&1; then
+                docker-compose down
+            else
+                docker compose down
+            fi
+            ;;
+        "logs")
+            if command -v docker-compose >/dev/null 2>&1; then
+                docker-compose logs -f "${@:2}"
+            else
+                docker compose logs -f "${@:2}"
+            fi
+            ;;
+        "restart")
+            echo -e "${BLUE}Restarting NetDiag stack...${NC}"
+            if command -v docker-compose >/dev/null 2>&1; then
+                docker-compose restart "${@:2}"
+            else
+                docker compose restart "${@:2}"
+            fi
+            ;;
+        "status"|"test"|"report"|"capture"|"device"|"slo"|"analyze"|"baseline")
+            # These commands need the stack running
+            check_stack
+            run_cli "$@"
+            ;;
+        "--help"|"-h"|"help")
+            cat << 'EOF'
+NetDiag CLI - Network Diagnostics Tool
+
+Usage:
+  ./netdiag <command> [options]
+
+Stack Management:
+  start                    Start the NetDiag stack
+  stop                     Stop the NetDiag stack
+  restart [service]        Restart stack or specific service
+  logs [service]           Show logs for all or specific service
+
+Monitoring Commands:
+  status                   Show service status
+  test all [--quick]       Run all network tests
+  test streaming           Run streaming tests
+  test bandwidth           Run bandwidth tests
+  test reverse             Run reverse path tests
+
+Reports:
+  report isp --last 24h    Generate ISP support bundle
+  report executive         Generate executive summary
+
+Packet Capture:
+  capture freeze           Freeze packet ring buffer
+
+Device Management:
+  device poll              Poll modem/device status
+
+SLO Monitoring:
+  slo show                 Show current SLO status
+
+Analysis:
+  analyze                  Analyze network patterns
+  baseline                 Show baseline metrics
+
+Examples:
+  ./netdiag status
+  ./netdiag test all --quick
+  ./netdiag report isp --last 24h --output /tmp/report.zip
+  ./netdiag capture freeze --last 10m --reason "high_latency"
+
+For detailed help on any command:
+  ./netdiag <command> --help
+EOF
+            ;;
+        *)
+            # Pass through all other commands to the CLI
+            run_cli "$@"
+            ;;
+    esac
+}
+
+# Handle script interruption
+trap 'echo -e "\n${YELLOW}Interrupted${NC}"; exit 130' INT
+
+# Run main function
+main "$@"

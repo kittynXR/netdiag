@@ -1,0 +1,145 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+
+  # External labels to attach to all metrics
+  external_labels:
+    deployment: 'home-network'
+    site: 'home'
+    agent: 'primary'
+
+# Scrape configurations
+scrape_configs:
+  # NetProbe metrics
+  - job_name: 'netprobe'
+    static_configs:
+      - targets: ['localhost:9001']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        regex: '([^:]+).*'
+        replacement: '$1'
+    metric_relabel_configs:
+      # Enforce cardinality limits
+      - source_labels: [__name__]
+        regex: 'netdiag_.*'
+        target_label: __tmp_metric_name
+      # Drop high-cardinality labels we don't need
+      - regex: '(request_id|session_id|trace_id)'
+        action: labeldrop
+
+  # StreamProbe metrics
+  - job_name: 'streamprobe'
+    static_configs:
+      - targets: ['localhost:9002']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        regex: '([^:]+).*'
+        replacement: '$1'
+
+  # PerfTest metrics (when active)
+  - job_name: 'perftest'
+    static_configs:
+      - targets: ['localhost:9003']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        regex: '([^:]+).*'
+        replacement: '$1'
+
+  # PacketAnalyzer metrics
+  - job_name: 'packetanalyzer'
+    static_configs:
+      - targets: ['localhost:9004']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        regex: '([^:]+).*'
+        replacement: '$1'
+
+  # Modem Collector metrics
+  - job_name: 'modem-collector'
+    static_configs:
+      - targets: ['modem-collector:9005']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'modem-collector'
+
+  # VictoriaMetrics self-monitoring
+  - job_name: 'victoria-metrics'
+    static_configs:
+      - targets: ['victoria-metrics:8428']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'victoria-metrics'
+
+  # vmagent self-monitoring
+  - job_name: 'vmagent'
+    static_configs:
+      - targets: ['localhost:8429']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'vmagent'
+
+  # Grafana monitoring
+  - job_name: 'grafana'
+    static_configs:
+      - targets: ['grafana:3000']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'grafana'
+
+  # Loki monitoring
+  - job_name: 'loki'
+    static_configs:
+      - targets: ['loki:3100']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'loki'
+
+  # Node exporter for host metrics (optional)
+  - job_name: 'node'
+    static_configs:
+      - targets: ['host.docker.internal:9100']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'host'
+
+# Remote write configuration
+remote_write:
+  - url: http://victoria-metrics:8428/api/v1/write
+    queue_config:
+      capacity: 50000
+      max_shards: 20
+      min_shards: 1
+      max_samples_per_send: 10000
+      batch_send_deadline: 5s
+      min_backoff: 30ms
+      max_backoff: 100ms
+
+# Global metric relabeling to control cardinality
+metric_relabel_configs:
+  # Hash long route values
+  - source_labels: [route]
+    target_label: route_hash
+    regex: '.{100,}'
+    action: hashmod
+    modulus: 1000000
+
+  # Limit hop count
+  - source_labels: [hop]
+    regex: '([0-9]|[1-2][0-9]|30)'
+    action: keep
+
+  # Limit target cardinality
+  - source_labels: [target]
+    regex: '.{0,100}'
+    action: keep

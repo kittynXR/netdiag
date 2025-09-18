@@ -1,0 +1,59 @@
+[package]
+name = "netprobe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1.40", features = ["full"] }
+tokio-util = "0.7"
+tonic = "0.12"
+prost = "0.13"
+prometheus = { version = "0.13", features = ["process"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_yaml = "0.9"
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+anyhow = "1.0"
+thiserror = "1.0"
+socket2 = "0.5"
+pnet = "0.35"
+pnet_datalink = "0.35"
+rand = "0.8"
+bytes = "1.7"
+futures = "0.3"
+async-trait = "0.1"
+config = "0.14"
+ipnetwork = "0.20"
+dns-lookup = "2.0"
+hickory-resolver = { version = "0.24", features = ["tokio-runtime"] }
+surge-ping = "0.8"
+hyper = { version = "1.5", features = ["full"] }
+hyper-util = { version = "0.1", features = ["full"] }
+http-body-util = "0.1"
+rustls = "0.23"
+webpki-roots = "0.26"
+quinn = { version = "0.11", features = ["runtime-tokio"] }
+h3 = "0.0.6"
+clap = { version = "4.5", features = ["derive", "env"] }
+once_cell = "1.20"
+parking_lot = "0.12"
+crossbeam-channel = "0.5"
+dashmap = "6.1"
+metrics = "0.23"
+metrics-exporter-prometheus = "0.15"
+bincode = "1.3"
+blake3 = "1.5"
+warp = "0.3"
+tokio-stream = "0.1"
+
+[dependencies.tonic-health]
+version = "0.12"
+
+[build-dependencies]
+tonic-build = "0.12"
+
+[[bin]]
+name = "netprobe"
+path = "src/main.rs"
